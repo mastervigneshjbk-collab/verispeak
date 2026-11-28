@@ -1,0 +1,16 @@
+{
+  "name": "VeriSpeak - Travel Translator",
+  "short_name": "VeriSpeak",
+  "description": "Speak, verify, and translate conversations accurately while traveling.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fffbeb",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,69 +1,486 @@
-import Image from "next/image";
+"use client";
+
+import { useState, useRef, useEffect } from "react";
+
+const LANGUAGES = [
+  { name: "English", code: "en-US" },
+  { name: "Tamil", code: "ta-IN" },
+  { name: "Hindi", code: "hi-IN" },
+  { name: "Spanish", code: "es-ES" },
+  { name: "French", code: "fr-FR" },
+  { name: "Japanese", code: "ja-JP" },
+  { name: "German", code: "de-DE" },
+];
 
 export default function Home() {
+  const [personALang, setPersonALang] = useState("Tamil");
+  const [personBLang, setPersonBLang] = useState("English");
+  const [activeSpeaker, setActiveSpeaker] = useState("A");
+
+  const [step, setStep] = useState("speak"); // "speak" | "recheck" | "translated"
+  const [capturedText, setCapturedText] = useState("");
+  const [translatedText, setTranslatedText] = useState("");
+  const [history, setHistory] = useState([]);
+
+  // Mic states: "idle" | "listening" | "paused"
+  const [micState, setMicState] = useState("idle");
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  // Refs hold live objects (like the mic) without resetting when the screen updates
+  const recognitionRef = useRef(null);
+  const finalTranscriptRef = useRef("");
+  const micStateRef = useRef("idle");
+
+  const isPersonA = activeSpeaker === "A";
+  const sourceLang = isPersonA ? personALang : personBLang;
+  const targetLang = isPersonA ? personBLang : personALang;
+  const speakerName = isPersonA ? "Person A" : "Person B";
+  const listenerName = isPersonA ? "Person B" : "Person A";
+
+  const getLangCode = (langName) =>
+    LANGUAGES.find((l) => l.name === langName)?.code || "en-US";
+
+  // Pre-load browser voices so Text-to-Speech is ready immediately
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      window.speechSynthesis.getVoices();
+    }
+  }, []);
+
+  // Stop mic safely if user switches speaker or resets
+  const stopMicInstance = () => {
+    micStateRef.current = "idle";
+    setMicState("idle");
+    if (recognitionRef.current) {
+      recognitionRef.current.onend = null;
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+  };
+
+  const handleSelectSpeaker = (speaker) => {
+    stopMicInstance();
+    finalTranscriptRef.current = "";
+    setActiveSpeaker(speaker);
+    setCapturedText("");
+    setTranslatedText("");
+    setErrorMsg("");
+    setStep("speak");
+  };
+
+  // 1. START OR RESUME CONTINUOUS MIC
+  const handleStartOrResumeMic = () => {
+    setErrorMsg("");
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setErrorMsg("Your browser does not support voice capture. Use Chrome or Edge.");
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = getLangCode(sourceLang);
+    recognition.continuous = true; // Keep listening until user clicks Pause or Stop
+    recognition.interimResults = true; // Show live words as you speak
+
+    recognition.onstart = () => {
+      micStateRef.current = "listening";
+      setMicState("listening");
+    };
+
+    recognition.onresult = (event) => {
+      let interimTranscript = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscriptRef.current = (
+            finalTranscriptRef.current +
+            " " +
+            transcript
+          ).trim();
+        } else {
+          interimTranscript += transcript;
+        }
+      }
+      setCapturedText(
+        (finalTranscriptRef.current + " " + interimTranscript).trim()
+      );
+    };
+
+    recognition.onerror = (event) => {
+      if (event.error !== "no-speech" && event.error !== "aborted") {
+        setErrorMsg(`Mic error: ${event.error}. Please try again.`);
+      }
+    };
+
+    // If Chrome auto-stops during a long silence while still in "listening" mode, restart it
+    recognition.onend = () => {
+      if (micStateRef.current === "listening") {
+        try {
+          recognition.start();
+        } catch {
+          // Ignore if already restarting
+        }
+      }
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+  };
+
+  // 2. PAUSE MIC (Keeps everything spoken so far)
+  const handlePauseMic = () => {
+    micStateRef.current = "paused";
+    setMicState("paused");
+    if (recognitionRef.current) {
+      recognitionRef.current.onend = null;
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+  };
+
+  // 3. STOP MIC & MOVE TO VERIFY STEP
+  const handleStopAndVerify = () => {
+    stopMicInstance();
+    if (!capturedText.trim()) {
+      setErrorMsg("No speech was captured. Tap Speak and try again.");
+      return;
+    }
+    setStep("recheck");
+  };
+
+  // 4. UNIVERSAL VOICE PLAYBACK (Works for Tamil/Hindi/All languages on Windows)
+  const speakText = async (text, langName) => {
+    const langCode = getLangCode(langName);
+
+    try {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, langCode }),
+      });
+
+      if (!res.ok) throw new Error("Backend TTS failed");
+
+      const audioBlob = await res.blob();
+      const audioUrl = URL.createObjectURL(audioBlob);
+      const audio = new Audio(audioUrl);
+      audio.play();
+    } catch {
+      // Fallback to browser voice if offline
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = langCode;
+        window.speechSynthesis.speak(utterance);
+      }
+    }
+  };
+
+  // 5. CALL GEMINI API AFTER APPROVAL
+  const handleApproveAndTranslate = async () => {
+    if (!capturedText.trim()) return;
+    setIsTranslating(true);
+    setErrorMsg("");
+
+    try {
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: capturedText,
+          sourceLang,
+          targetLang,
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error || "Translation failed");
+      }
+
+      setTranslatedText(data.translatedText);
+
+      setHistory((prev) => [
+        {
+          id: Date.now(),
+          speaker: activeSpeaker,
+          sourceLang,
+          targetLang,
+          original: capturedText,
+          translated: data.translatedText,
+        },
+        ...prev,
+      ]);
+
+      setStep("translated");
+      speakText(data.translatedText, targetLang);
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setIsTranslating(false);
+    }
+  };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.js
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+    <main className="min-h-screen bg-amber-50 text-slate-900 flex flex-col items-center p-4 sm:p-6">
+      {/* Header */}
+      <header className="w-full max-w-md text-center mb-5">
+        <h1 className="text-4xl font-extrabold text-blue-700 tracking-tight">
+          VeriSpeak
+        </h1>
+        <p className="text-base font-medium text-slate-700 mt-1">
+          Speak. Verify. Connect without barriers.
+        </p>
+      </header>
+
+      {/* Language Selector Card */}
+      <section className="w-full max-w-md bg-white rounded-3xl shadow-md border-2 border-amber-200 p-4 mb-5">
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-sm font-bold text-blue-800 mb-1">
+              Person A (Traveler)
+            </label>
+            <select
+              value={personALang}
+              onChange={(e) => setPersonALang(e.target.value)}
+              className="w-full p-2.5 text-base font-semibold bg-blue-50 border-2 border-blue-300 rounded-xl focus:outline-none focus:border-blue-600"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+              {LANGUAGES.map((lang) => (
+                <option key={lang.name} value={lang.name}>
+                  {lang.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-sm font-bold text-emerald-800 mb-1">
+              Person B (Local)
+            </label>
+            <select
+              value={personBLang}
+              onChange={(e) => setPersonBLang(e.target.value)}
+              className="w-full p-2.5 text-base font-semibold bg-emerald-50 border-2 border-emerald-300 rounded-xl focus:outline-none focus:border-emerald-600"
             >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+              {LANGUAGES.map((lang) => (
+                <option key={lang.name} value={lang.name}>
+                  {lang.name}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
+      </section>
+
+      {/* Two-Way Speaker Toggle Buttons */}
+      <section className="w-full max-w-md grid grid-cols-2 gap-3 mb-5">
+        <button
+          onClick={() => handleSelectSpeaker("A")}
+          className={`py-3.5 px-4 rounded-2xl text-lg font-extrabold border-2 transition cursor-pointer ${
+            isPersonA
+              ? "bg-blue-600 text-white border-blue-700 shadow-lg scale-[1.02]"
+              : "bg-white text-blue-800 border-blue-200 hover:bg-blue-50"
+          }`}
+        >
+          👤 Person A
+          <span className="block text-xs font-semibold opacity-90">
+            Speaks {personALang}
+          </span>
+        </button>
+
+        <button
+          onClick={() => handleSelectSpeaker("B")}
+          className={`py-3.5 px-4 rounded-2xl text-lg font-extrabold border-2 transition cursor-pointer ${
+            !isPersonA
+              ? "bg-emerald-600 text-white border-emerald-700 shadow-lg scale-[1.02]"
+              : "bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50"
+          }`}
+        >
+          👤 Person B
+          <span className="block text-xs font-semibold opacity-90">
+            Speaks {personBLang}
+          </span>
+        </button>
+      </section>
+
+      {/* Error Banner */}
+      {errorMsg && (
+        <div className="w-full max-w-md mb-4 p-3 rounded-2xl bg-red-100 border-2 border-red-300 text-red-800 font-semibold text-sm text-center">
+          ⚠️ {errorMsg}
+        </div>
+      )}
+
+      {/* Main Interactive Card */}
+      <section
+        className={`w-full max-w-md bg-white rounded-3xl shadow-lg border-4 p-6 mb-6 ${
+          isPersonA ? "border-blue-400" : "border-emerald-400"
+        }`}
+      >
+        {/* STEP 1: SPEAK (WITH ON / PAUSE / STOP) */}
+        {step === "speak" && (
+          <div className="text-center space-y-5">
+            <p className="text-xl font-bold text-slate-800">
+              {micState === "idle" &&
+                `${speakerName}, tap to speak in ${sourceLang}`}
+              {micState === "listening" &&
+                `🔴 Listening in ${sourceLang}...`}
+              {micState === "paused" &&
+                `⏸️ Paused — tap Resume or Stop`}
+            </p>
+
+            {/* Live Preview Box while speaking or paused */}
+            {(micState !== "idle" || capturedText) && (
+              <div className="p-4 bg-slate-50 border-2 border-slate-200 rounded-2xl text-lg font-semibold text-slate-800 min-h-[80px] text-left">
+                {capturedText || "Listening... start speaking now."}
+              </div>
+            )}
+
+            {/* Controls based on micState */}
+            {micState === "idle" ? (
+              <button
+                onClick={handleStartOrResumeMic}
+                className={`w-36 h-36 mx-auto rounded-full text-white text-xl font-extrabold shadow-xl flex flex-col items-center justify-center active:scale-95 transition cursor-pointer ${
+                  isPersonA
+                    ? "bg-blue-600 hover:bg-blue-700"
+                    : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
+              >
+                <span className="text-5xl mb-1">🎤</span>
+                <span>MIC ON</span>
+              </button>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                {micState === "listening" ? (
+                  <button
+                    onClick={handlePauseMic}
+                    className="py-4 px-3 rounded-2xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-lg font-extrabold shadow-md cursor-pointer"
+                  >
+                    ⏸️ Pause
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleStartOrResumeMic}
+                    className="py-4 px-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-lg font-extrabold shadow-md cursor-pointer"
+                  >
+                    ▶️ Resume
+                  </button>
+                )}
+
+                <button
+                  onClick={handleStopAndVerify}
+                  className="py-4 px-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-lg font-extrabold shadow-md cursor-pointer"
+                >
+                  ⏹️ Stop & Verify
+                </button>
+              </div>
+            )}
+
+            <p className="text-sm text-slate-600">
+              Take breaks with Pause anytime. Tap Stop when finished.
+            </p>
+          </div>
+        )}
+
+        {/* STEP 2: RECHECK */}
+        {step === "recheck" && (
+          <div className="space-y-4">
+            <div className="bg-amber-100 border-2 border-amber-400 rounded-2xl p-3 text-center">
+              <p className="text-base font-extrabold text-amber-900">
+                ✋ {speakerName}: Verify Your Words ({sourceLang})
+              </p>
+            </div>
+
+            <textarea
+              value={capturedText}
+              onChange={(e) => setCapturedText(e.target.value)}
+              rows={3}
+              className="w-full p-4 text-xl font-semibold text-slate-900 bg-slate-50 border-2 border-slate-300 rounded-2xl focus:outline-none focus:border-blue-600"
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => handleSelectSpeaker(activeSpeaker)}
+                disabled={isTranslating}
+                className="py-3.5 px-3 rounded-2xl bg-red-100 hover:bg-red-200 text-red-800 text-lg font-extrabold border-2 border-red-300 cursor-pointer"
+              >
+                🔄 Re-speak
+              </button>
+              <button
+                onClick={handleApproveAndTranslate}
+                disabled={isTranslating}
+                className="py-3.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-lg font-extrabold shadow-md cursor-pointer disabled:opacity-60"
+              >
+                {isTranslating ? "⏳ Translating..." : "✅ Approve"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 3: TRANSLATED OUTPUT */}
+        {step === "translated" && (
+          <div className="space-y-5 text-center">
+            <div className="bg-amber-100 border-2 border-amber-400 rounded-2xl p-3">
+              <p className="text-base font-extrabold text-amber-900">
+                🗣️ Show or Play to {listenerName} ({targetLang})
+              </p>
+            </div>
+
+            <div className="p-5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-2xl font-bold text-slate-900">
+              {translatedText}
+            </div>
+
+            <button
+              onClick={() => speakText(translatedText, targetLang)}
+              className="w-full py-3 rounded-2xl bg-amber-200 hover:bg-amber-300 text-amber-950 text-lg font-extrabold border-2 border-amber-400 cursor-pointer"
+            >
+              🔊 Play Audio Again
+            </button>
+
+            <button
+              onClick={() => handleSelectSpeaker(isPersonA ? "B" : "A")}
+              className={`w-full py-4 rounded-2xl text-white text-xl font-extrabold shadow-md cursor-pointer ${
+                isPersonA
+                  ? "bg-emerald-600 hover:bg-emerald-700"
+                  : "bg-blue-600 hover:bg-blue-700"
+              }`}
+            >
+              🔄 Now {listenerName}&apos;s Turn to Speak
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Conversation History */}
+      {history.length > 0 && (
+        <section className="w-full max-w-md space-y-3 pb-10">
+          <h2 className="text-lg font-extrabold text-slate-700 px-1">
+            💬 Conversation History
+          </h2>
+          {history.map((item) => (
+            <div
+              key={item.id}
+              className={`p-4 rounded-2xl border-2 shadow-sm ${
+                item.speaker === "A"
+                  ? "bg-blue-50 border-blue-200"
+                  : "bg-emerald-50 border-emerald-200"
+              }`}
+            >
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-1">
+                Person {item.speaker} ({item.sourceLang} → {item.targetLang})
+              </p>
+              <p className="text-sm text-slate-700">
+                <strong>Verified:</strong> {item.original}
+              </p>
+              <p className="text-lg font-bold text-slate-900 mt-1">
+                {item.translated}
+              </p>
+            </div>
+          ))}
+        </section>
+      )}
+    </main>
   );
 }
