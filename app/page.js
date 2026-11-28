@@ -29,7 +29,8 @@ export default function Home() {
 
   // Refs hold live objects (like the mic) without resetting when the screen updates
   const recognitionRef = useRef(null);
-  const finalTranscriptRef = useRef("");
+  const savedBeforePauseRef = useRef("");
+  const currentSessionTextRef = useRef("");
   const micStateRef = useRef("idle");
 
   const isPersonA = activeSpeaker === "A";
@@ -48,6 +49,18 @@ export default function Home() {
     }
   }, []);
 
+  // Lock in the current session's text so Pause/Resume never loses or duplicates words
+  const commitSessionText = () => {
+    if (currentSessionTextRef.current) {
+      savedBeforePauseRef.current = (
+        savedBeforePauseRef.current +
+        " " +
+        currentSessionTextRef.current
+      ).trim();
+      currentSessionTextRef.current = "";
+    }
+  };
+
   // Stop mic safely if user switches speaker or resets
   const stopMicInstance = () => {
     micStateRef.current = "idle";
@@ -61,7 +74,8 @@ export default function Home() {
 
   const handleSelectSpeaker = (speaker) => {
     stopMicInstance();
-    finalTranscriptRef.current = "";
+    savedBeforePauseRef.current = "";
+    currentSessionTextRef.current = "";
     setActiveSpeaker(speaker);
     setCapturedText("");
     setTranslatedText("");
@@ -69,7 +83,7 @@ export default function Home() {
     setStep("speak");
   };
 
-  // 1. START OR RESUME CONTINUOUS MIC
+  // 1. START OR RESUME CONTINUOUS MIC (Android + Desktop Deduplication Fix)
   const handleStartOrResumeMic = () => {
     setErrorMsg("");
     const SpeechRecognition =
@@ -82,8 +96,8 @@ export default function Home() {
 
     const recognition = new SpeechRecognition();
     recognition.lang = getLangCode(sourceLang);
-    recognition.continuous = true; // Keep listening until user clicks Pause or Stop
-    recognition.interimResults = true; // Show live words as you speak
+    recognition.continuous = true;
+    recognition.interimResults = true;
 
     recognition.onstart = () => {
       micStateRef.current = "listening";
@@ -91,21 +105,28 @@ export default function Home() {
     };
 
     recognition.onresult = (event) => {
-      let interimTranscript = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcript = event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-          finalTranscriptRef.current = (
-            finalTranscriptRef.current +
-            " " +
-            transcript
-          ).trim();
-        } else {
-          interimTranscript += transcript;
+      let sessionText = "";
+
+      for (let i = 0; i < event.results.length; i++) {
+        const chunk = event.results[i][0].transcript.trim();
+        if (!chunk) continue;
+
+        // Android Chrome bug fix: if the new chunk already contains everything so far, replace instead of appending
+        if (
+          sessionText &&
+          chunk.toLowerCase().startsWith(sessionText.toLowerCase())
+        ) {
+          sessionText = chunk;
+        } else if (
+          !sessionText.toLowerCase().endsWith(chunk.toLowerCase())
+        ) {
+          sessionText = (sessionText + " " + chunk).trim();
         }
       }
+
+      currentSessionTextRef.current = sessionText;
       setCapturedText(
-        (finalTranscriptRef.current + " " + interimTranscript).trim()
+        (savedBeforePauseRef.current + " " + sessionText).trim()
       );
     };
 
@@ -115,8 +136,9 @@ export default function Home() {
       }
     };
 
-    // If Chrome auto-stops during a long silence while still in "listening" mode, restart it
+    // If Chrome auto-stops during a long silence while still listening, save text and restart cleanly
     recognition.onend = () => {
+      commitSessionText();
       if (micStateRef.current === "listening") {
         try {
           recognition.start();
@@ -134,6 +156,7 @@ export default function Home() {
   const handlePauseMic = () => {
     micStateRef.current = "paused";
     setMicState("paused");
+    commitSessionText();
     if (recognitionRef.current) {
       recognitionRef.current.onend = null;
       recognitionRef.current.stop();
@@ -143,11 +166,14 @@ export default function Home() {
 
   // 3. STOP MIC & MOVE TO VERIFY STEP
   const handleStopAndVerify = () => {
+    commitSessionText();
     stopMicInstance();
-    if (!capturedText.trim()) {
-      setErrorMsg("No speech was captured. Tap Speak and try again.");
+    const finalWords = savedBeforePauseRef.current.trim();
+    if (!finalWords) {
+      setErrorMsg("No speech was captured. Tap Mic On and try again.");
       return;
     }
+    setCapturedText(finalWords);
     setStep("recheck");
   };
 
