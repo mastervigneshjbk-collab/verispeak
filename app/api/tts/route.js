@@ -1,4 +1,16 @@
 import { NextResponse } from "next/server";
+import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+
+// Natural human-like Neural voices for each language
+const NEURAL_VOICES = {
+  "en-US": "en-US-AriaNeural",
+  "ta-IN": "ta-IN-PallaviNeural", // Natural Tamil voice (use "ta-IN-ValluvarNeural" for male)
+  "hi-IN": "hi-IN-SwaraNeural",
+  "es-ES": "es-ES-ElviraNeural",
+  "fr-FR": "fr-FR-DeniseNeural",
+  "ja-JP": "ja-JP-NanamiNeural",
+  "de-DE": "de-DE-KatjaNeural",
+};
 
 export async function POST(request) {
   try {
@@ -11,31 +23,52 @@ export async function POST(request) {
       );
     }
 
-    // Extract the 2-letter language code (e.g., "ta-IN" -> "ta")
-    const shortLang = langCode.split("-")[0];
-    const safeText = text.slice(0, 200); // Keep within TTS single-request limit
+    const voice = NEURAL_VOICES[langCode] || "en-US-AriaNeural";
 
-    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${shortLang}&q=${encodeURIComponent(
-      safeText
-    )}`;
+    try {
+      const tts = new MsEdgeTTS();
+      await tts.setMetadata(
+        voice,
+        OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+      );
 
-    const audioRes = await fetch(ttsUrl, {
-      headers: {
-        "User-Agent": "Mozilla/5.0",
-      },
-    });
+      const { audioStream } = tts.toStream(text);
 
-    if (!audioRes.ok) {
-      throw new Error("TTS audio fetch failed");
+      // Collect audio chunks into a single MP3 buffer
+      const chunks = [];
+      for await (const chunk of audioStream) {
+        chunks.push(chunk);
+      }
+      const audioBuffer = Buffer.concat(chunks);
+
+      return new NextResponse(audioBuffer, {
+        headers: {
+          "Content-Type": "audio/mpeg",
+        },
+      });
+    } catch (neuralError) {
+      console.error("Neural TTS failed, falling back:", neuralError);
+
+      // Automatic fallback so your uncle is never left without audio
+      const shortLang = langCode.split("-")[0];
+      const safeText = text.slice(0, 200);
+      const fallbackUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${shortLang}&q=${encodeURIComponent(
+        safeText
+      )}`;
+
+      const fallbackRes = await fetch(fallbackUrl, {
+        headers: { "User-Agent": "Mozilla/5.0" },
+      });
+
+      if (!fallbackRes.ok) throw new Error("Fallback TTS also failed");
+
+      const fallbackBuffer = await fallbackRes.arrayBuffer();
+      return new NextResponse(fallbackBuffer, {
+        headers: {
+          "Content-Type": "audio/mpeg",
+        },
+      });
     }
-
-    const audioBuffer = await audioRes.arrayBuffer();
-
-    return new NextResponse(audioBuffer, {
-      headers: {
-        "Content-Type": "audio/mpeg",
-      },
-    });
   } catch (error) {
     console.error("TTS Error:", error);
     return NextResponse.json(
