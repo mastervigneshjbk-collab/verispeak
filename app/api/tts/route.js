@@ -4,8 +4,13 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 // Natural human-like Neural voices for each language
 const NEURAL_VOICES = {
   "en-US": "en-US-AriaNeural",
-  "ta-IN": "ta-IN-PallaviNeural", // Natural Tamil voice (use "ta-IN-ValluvarNeural" for male)
+  "ta-IN": "ta-IN-PallaviNeural",
   "hi-IN": "hi-IN-SwaraNeural",
+  "th-TH": "th-TH-PremwadeeNeural",
+  "ms-MY": "ms-MY-YasminNeural",
+  "id-ID": "id-ID-GadisNeural",
+  "zh-CN": "zh-CN-XiaoxiaoNeural",
+  "fil-PH": "fil-PH-BlessicaNeural",
   "es-ES": "es-ES-ElviraNeural",
   "fr-FR": "fr-FR-DeniseNeural",
   "ja-JP": "ja-JP-NanamiNeural",

@@ -6,10 +6,20 @@ const LANGUAGES = [
   { name: "English", code: "en-US" },
   { name: "Tamil", code: "ta-IN" },
   { name: "Hindi", code: "hi-IN" },
+  { name: "Thai", code: "th-TH" },
+  { name: "Malaysian Malay", code: "ms-MY" },
+  { name: "Indonesian Malay", code: "id-ID" },
+  { name: "Chinese (Mandarin)", code: "zh-CN" },
+  { name: "Filipino (Philippines)", code: "fil-PH" },
   { name: "Spanish", code: "es-ES" },
   { name: "French", code: "fr-FR" },
   { name: "Japanese", code: "ja-JP" },
   { name: "German", code: "de-DE" },
+];
+
+const TRAVELER_LANGUAGES = [
+  { name: "Tamil", code: "ta-IN" },
+  { name: "English", code: "en-US" },
 ];
 
 export default function Home() {
@@ -274,7 +284,7 @@ export default function Home() {
               onChange={(e) => setPersonALang(e.target.value)}
               className="w-full p-2.5 text-base font-semibold bg-blue-50 border-2 border-blue-300 rounded-xl focus:outline-none focus:border-blue-600"
             >
-              {LANGUAGES.map((lang) => (
+              {TRAVELER_LANGUAGES.map((lang) => (
                 <option key={lang.name} value={lang.name}>
                   {lang.name}
                 </option>
